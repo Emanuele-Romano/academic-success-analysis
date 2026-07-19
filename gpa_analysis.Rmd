@@ -1,0 +1,495 @@
+---
+title: "Modello di Regressione Lineare Multipla sul Successo Accademico Universitario"
+author: "Romano Emanuele, Pisapia Domenico, Accarino Manuel, Gallotta Gianluca"
+geometry: "margin=1.1in"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    fig_caption: true
+    keep_tex: false
+header-includes:
+  - \usepackage{setspace}
+  - \doublespacing
+  - \usepackage{titlesec}
+  - \titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{1em}{}
+  - \titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{1em}{}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,      
+  warning = FALSE,  
+  message = FALSE,  
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 4.2,
+  out.width = "85%"
+)
+
+# Caricamento delle librerie necessarie
+library(tidyverse)
+library(stargazer)
+library(lmtest)
+library(sandwich)
+library(car)
+library(wooldridge)
+```
+
+\newpage
+
+# Introduzione
+
+L'obiettivo di questa analisi è l'applicazione del Modello di Regressione Lineare Multipla per comprendere e prevedere il successo accademico universitario degli studenti. Il settore dell'istruzione superiore è caratterizzato da una elevata variabilità nei risultati accademici (misurati dal GPA universitario), influenzata da numerosi fattori come il punteggio ottenuto nei test d'ingresso SAT e il rendimento scolastico pregresso alle scuole superiori oppure dall genere, l'etnia e lo status di studente-atleta.
+
+Il Modello di Regressione Lineare Multipla va a determinare l'influenza di ciascuna variabile esplicativa (le caratteristiche dello studente) sulla variabile dipendente (il GPA universitario). Costruire una funzione predittiva in grado di stimare il GPA di uno studente non ancora osservato, date le sue specifiche caratteristiche, consente di elaborare politiche di ammissione più efficienti.
+\newpage
+
+# Dati e pulizia iniziale
+
+È opportuno verificare e correggere il nostro dataset per eliminare anomalie che potrebbero compromettere la stima dei coefficienti.
+
+## Caricamento e Struttura Iniziale del Dataset
+
+L'analisi si basa sul dataset `gpa_raw.csv`, i cui dati reali provengono dal dataset **`gpa2`** utilizzato nel libro di testo **"Introductory Econometrics: A Modern Approach"** di **Jeffrey Wooldridge**. Il file simula i dati estratti dall'anagrafe degli studenti universitari con l'aggiunta di alcune anomalie e refusi inseriti appositamente per fornire la possibilità di simulare un processo reale di pulizia dei dati. Prima di procedere alla modellazione, è fondamentale caricare i dati nell'ambiente R e verificare la struttura per assicurarsi che il tipo di dato di ciascuna variabile sia interpretato correttamente. Le variabili che rappresentano categorie (come lo status di atleta o il genere) devono essere convertite nel formato factor per essere gestite correttamente dal modello di regressione lineare (attraverso la creazione di variabili dummy).
+
+```{r caricamento_dati}
+# Caricamento del dataset grezzo
+dati_studenti <- read.csv("gpa_raw.csv", header = TRUE, sep = ",")
+dim(dati_studenti)
+```
+
+## Ingegneria delle Variabili e Pulizia dei Nomi
+
+Il dataset presenta alcune incoerenze che devono essere corrette. In particolare, la variabile `gender` presenta stringhe non standardizzate ("Femmina", "femina", "F", "Maschio", "mascolo", ecc.) che devono essere normalizzate. Inoltre, troviamo valori errati di GPA (superiori al limite massimo di 4.0, fino a 9.9) ed esami con ore accumulate negative (`-50`), che indicano errori di inserimento dati che andremo a ripulire.
+
+Le colonne con variabili categoriali vengono convertite in fattori per definire la corretta baseline di riferimento OLS.
+
+```{r ingegneria_variabili}
+# Standardizzazione del genere tramite recode delle stringhe
+dati_studenti$gender_clean <- case_when(
+  dati_studenti$gender %in% c("Femmina", "femina", "F", "FEMALE") ~ "female",
+  dati_studenti$gender %in% c("Maschio", "maschio", "M", "mascolo") ~ "male",
+  TRUE ~ NA_character_
+)
+
+# Filtriamo le anomalie e i valori mancanti (GPA > 4.0 e ore negative)
+dati_studenti <- dati_studenti %>%
+  filter(colgpa <= 4.0 & tothrs >= 0) %>%
+  drop_na(sat, hsperc, gender_clean)
+
+# Creazione delle variabili dummy numeriche e factor per la modellazione
+dati_studenti$female <- ifelse(dati_studenti$gender_clean == "female", 1, 0)
+dati_studenti$female_factor <- factor(
+  dati_studenti$female, 
+  levels = c(0, 1), 
+  labels = c("Maschio", "Femmina")
+)
+dati_studenti$athlete_factor <- factor(
+  dati_studenti$athlete, 
+  levels = c(0, 1), 
+  labels = c("Non_Atleta", "Atleta")
+)
+dati_studenti$white_factor <- factor(
+  dati_studenti$white, 
+  levels = c(0, 1), 
+  labels = c("Non_Bianco", "Bianco")
+)
+dati_studenti$black_factor <- factor(
+  dati_studenti$black, 
+  levels = c(0, 1), 
+  labels = c("Non_Nero", "Nero")
+)
+
+# Centratura delle variabili continue per evitare multicollinearità strutturale
+dati_studenti$sat_c <- dati_studenti$sat - mean(dati_studenti$sat)
+dati_studenti$hsperc_c <- dati_studenti$hsperc - mean(dati_studenti$hsperc)
+
+# Rimuoviamo colonne ridondanti
+dati_studenti <- dati_studenti %>% select(-gender, -gender_clean)
+
+# Salvataggio del dataset pulito
+write.csv(dati_studenti, "gpa_puliti.csv", row.names = FALSE)
+
+# Mostriamo la struttura del dataset finale pulito
+str(dati_studenti)
+```
+
+\newpage
+
+# Descrizione variabili
+
+```{r colnames_show}
+colnames(dati_studenti)
+```
+
+Il dataset è composto da diverse variabili esplicative che possono essere raggruppate in categorie: background scolastico, caratteristiche individuali e status accademico.
+
+*   **colgpa (Dipendente)**: Voto medio ponderato cumulato ottenuto all'università (scala 0.0 - 4.0).
+*   **sat**: Punteggio complessivo nel test standardizzato di ammissione all'università.
+*   **tothrs**: Numero totale di ore di corso frequentate fino al momento della rilevazione.
+*   **hsperc**: Percentile di classificazione basato sul voto di diploma della scuola superiore.
+*   **hsize**: Dimensione della classe scolastica superiore (espressa in centinaia di studenti).
+*   **hsrank**: Posizione in classifica nella classe di diploma delle superiori.
+*   **athlete**: Variabile dicotomica (dummy) dello studente-atleta (1 se atleta, 0 altrimenti).
+*   **female**: Variabile dicotomica di genere (1 se femmina, 0 se maschio).
+*   **white**: Variabile dicotomica etnica (1 se bianco, 0 se non lo è).
+*   **black**: Variabile dicotomica etnica (1 se afroamericano, 0 se non lo è).
+
+\newpage
+
+# Specificazione del modello
+
+Specifichiamo il modello considerando la variabile `colgpa` come variabile dipendente. Eseguiremo una specificazione sequenziale per risolvere i problemi di singolarità, multicollinearità e per eliminare le variabili non significative tramite eliminazione all'indietro (*backward elimination*).
+
+## Modello 1: Baseline con tutti i predittori (Singolarità)
+Nel primo modello inseriamo tutte le covariate a disposizione per evidenziare eventuali problemi di singolarità.
+
+```{r modello1_exec}
+modello_M1 <- lm(colgpa ~ sat + hsperc + hsrank + hsize + tothrs + female + 
+                 athlete + black + white + female_factor + athlete_factor + 
+                 white_factor + black_factor, data = dati_studenti)
+summary(modello_M1)
+```
+
+Abbiamo dei coefficienti non definiti (segnati come `NA`) per le variabili factor. Questo è dovuto a un problema di perfetta multicollinearità tra i fattori e le relative dummy numeriche originarie che portano la stessa informazione. Procediamo con la risoluzione eliminando i fattori ridondanti.
+
+\newpage
+
+## Modello 2: Risoluzione della Singolarità
+Eliminiamo le variabili factor ridondanti per risolvere il problema dei coefficienti `NA`.
+
+```{r modello2_exec}
+modello_M2 <- lm(colgpa ~ sat + hsperc + hsrank + hsize + tothrs + female + 
+                 athlete + black + white, data = dati_studenti)
+summary(modello_M2)
+```
+
+Il modello M2 è ora stabile e non presenta coefficienti `NA`. La presenza di `hsperc`, `hsrank` e `hsize` potrebbe generare una forte multicollinearità residua. Per verificarlo, calcoliamo il VIF direttamente per questo modello.
+
+```{r modello2_vif}
+vif(modello_M2)
+```
+
+Tutti i VIF sono inferiori alla soglia d'allarme di 5 (il valore massimo è per `hsrank` con 4.40). Esiste una relazione matematica tra queste tre variabili ($hsperc = 100 \times hsrank / hsize$). Questo legame introduce una quasi multicollinearità che gonfia la varianza degli stimatori. Per semplificare il modello ed eliminare questa ridondanza, escludiamo la variabile con il VIF più elevato, ovvero `hsrank`.
+
+\newpage
+
+## Modello 3: Eliminazione di hsrank per Multicollinearità
+Eseguiamo la stima del modello escludendo la variabile `hsrank`.
+
+```{r modello3_exec}
+modello_M3 <- lm(colgpa ~ sat + hsperc + hsize + tothrs + female + athlete + 
+                 black + white, data = dati_studenti)
+summary(modello_M3)
+```
+
+Verifichiamo il VIF sul Modello 3 per controllare se la collinearità si è risolta.
+
+```{r modello3_vif_check}
+vif(modello_M3)
+```
+
+Dopo la rimozione di `hsrank`, i valori del VIF per `hsperc` e `hsize` scendono quasi a 1.0 (rispettivamente 1.19 e 1.02), ciò ci indica che la quasi multicollinearità tra le variabili scolastiche è risolta. 
+
+Di nota che `hsize` ha un impatto significativo. 
+L'esclusione di `hsize` (che è statisticamente significativa) può generare una leggera distorsione da variabile omessa. Tuttavia, decidiamo di escluderla per focalizzare il modello esclusivamente sulle caratteristiche individuali dello studente.
+
+\newpage
+
+## Modello 4: Semplificazione e rimozione di hsize
+Eseguiamo la stima del modello escludendo la variabile `hsize`.
+
+```{r modello4_exec}
+modello_M4 <- lm(colgpa ~ sat + hsperc + tothrs + female + athlete + 
+                 black + white, data = dati_studenti)
+summary(modello_M4)
+```
+
+Verifichiamo il VIF sul Modello 4.
+
+```{r modello4_vif_check}
+vif(modello_M4)
+```
+
+Tutti i VIF sono ora ampiamente inferiori a 5 (e vicini a 1.0, tranne per le variabili etniche che si attestano intorno a 3.7 ma rimangono sotto la soglia di sicurezza). Il problema della multicollinearità è risolto.
+
+Procediamo ora con la *Backward Elimination* per eliminare le variabili non statisticamente significative. Nel Modello 4, la variabile meno significativa è `white` (con un p-value pari a 0.631). Procediamo a rimuoverla per stimare il Modello 5.
+
+\newpage
+
+## Modello 5: Rimozione della variabile non significativa white
+Eseguiamo la stima escludendo la variabile `white`.
+
+```{r modello5_exec}
+modello_M5 <- lm(colgpa ~ sat + hsperc + tothrs + female + athlete + 
+                 black, data = dati_studenti)
+summary(modello_M5)
+```
+
+Eseguiamo un test ANOVA per confrontare il Modello 5 (ristretto) con il Modello 4 (non ristretto) e confermare che l'esclusione di `white` non riduce significativamente la bontà di adattamento.
+
+```{r modello5_anova}
+anova_white <- anova(modello_M5, modello_M4)
+anova_white
+```
+
+Il p-value del test F ANOVA è pari a `r round(anova_white[["Pr(>F)"]][2], 4)`, ampiamente superiore a 0.05. Non rifiutiamo l'ipotesi nulla $H_0$: il coefficiente di `white` è statisticamente pari a zero, e la sua rimozione è corretta.
+
+Verifichiamo ora se possiamo eliminare la variabile `black`. Dal Modello 5, notiamo che `black` ha un coefficiente negativo (-0.289) ed è altamente significativa (p-value = `r format(summary(modello_M5)$coefficients["black", "Pr(>|t|)"], scientific = TRUE)`). Confrontiamo tramite test ANOVA il Modello 5 con un modello ristretto che esclude `black`.
+
+\newpage
+
+## Modello 6: Verifica di significatività di black
+Eseguiamo il test F ANOVA tra il Modello 6 (che esclude `black`) e il Modello 5.
+
+```{r modello6_exec}
+modello_M6 <- lm(colgpa ~ sat + hsperc + tothrs + female + athlete, 
+                 data = dati_studenti)
+anova_black <- anova(modello_M6, modello_M5)
+anova_black
+```
+
+Il p-value del test ANOVA è pari a `r format(anova_black[["Pr(>F)"]][2], scientific = TRUE)` (praticamente $0$). Rifiutiamo l'ipotesi nulla $H_0$: la variabile `black` è altamente significativa e **deve essere mantenuta** nel modello.
+
+Proviamo ora a inserire il termine di interazione `female * athlete` sul modello con variabili significative (Modello 5) per verificare se lo status di atleta colpisce in modo diverso la performance accademica in base al genere.
+
+\newpage
+
+## Modello 7: Test del termine di interazione female * athlete
+Eseguiamo la stima del modello con l'interazione.
+
+```{r modello7_exec}
+modello_M7 <- lm(colgpa ~ sat + hsperc + tothrs + female * athlete + 
+                 black, data = dati_studenti)
+summary(modello_M7)
+```
+
+Si nota che il termine di interazione `female:athlete` ha un coefficiente di `0.0659` ma un p-value non significativo di `0.4928`. Eseguiamo il test ANOVA per confermare se l'interazione aggiunge potere esplicativo rilevante rispetto al Modello 5.
+
+```{r modello7_anova}
+anova_interazione <- anova(modello_M5, modello_M7)
+anova_interazione
+```
+
+Il p-value è pari a `r round(anova_interazione[["Pr(>F)"]][2], 4)`, superiore a 0.05. Non rifiutiamo l'ipotesi nulla, l'interazione non aggiunge potere esplicativo significativo, quindi la escludiamo.
+
+Testiamo la presenza di relazioni non lineari. Inseriamo il termine quadratico del SAT. Per risolvere preventivamente il problema della multicollinearità strutturale introdotta dall'elevamento a potenza, utilizziamo la variabile **`sat_c`** (centrata rispetto alla media campionaria).
+
+\newpage
+
+## Modello 8: Test della non-linearità del SAT (con centratura)
+Eseguiamo la stima introducendo `sat_c` e il suo termine quadratico `I(sat_c^2)`.
+
+```{r modello8_exec}
+modello_M8 <- lm(colgpa ~ sat_c + I(sat_c^2) + hsperc + tothrs + female + 
+                 athlete + black, data = dati_studenti)
+summary(modello_M8)
+```
+
+Il termine quadratico `I(sat_c^2)` risulta altamente significativo (p-value = `r format(summary(modello_M8)$coefficients["I(sat_c^2)", "Pr(>|t|)"], scientific = TRUE)`). Eseguiamo il test ANOVA per verificare il miglioramento del modello rispetto al Modello 5.
+
+```{r modello8_anova}
+anova_sat2 <- anova(modello_M5, modello_M8)
+anova_sat2
+```
+
+Il p-value del test ANOVA è pari a `r format(anova_sat2[["Pr(>F)"]][2], scientific = TRUE)`, di conseguenza l'introduzione del termine quadratico di `sat` migliora significativamente il modello.
+
+Proviamo infine a inserire anche la componente quadratica del percentile scolastico. Applichiamo la centratura definendo la variabile **`hsperc_c`** (percentile centrato rispetto alla media) per contenere la multicollinearità strutturale.
+
+\newpage
+
+## Modello 9: Modello Finale OLS Ristretto (con centratura)
+Eseguiamo la stima introducendo `hsperc_c` e `I(hsperc_c^2)`.
+
+```{r modello9_exec}
+modello_M9 <- lm(colgpa ~ sat_c + I(sat_c^2) + hsperc_c + I(hsperc_c^2) + 
+                 tothrs + female + athlete + black, data = dati_studenti)
+summary(modello_M9)
+```
+
+Il termine quadratico `I(hsperc_c^2)` risulta altamente significativo (p-value $< 2 \times 10^{-16}$). Eseguiamo il test ANOVA per il confronto con il Modello 8.
+
+```{r modello9_anova}
+anova_hsperc2 <- anova(modello_M8, modello_M9)
+anova_hsperc2
+```
+
+Il p-value è inferiore a $2.2 \times 10^{-16}$, il termine quadratico del percentile migliora la specificazione. Il Modello 9 rappresenta la nostra specificazione finale.
+
+Nel nostro modello finale, tutte le variabili sono altamente significative (tutte con p-value inferiori all'1%). La variabile `tothrs`, precedentemente esclusa, mostra un impatto positivo e altamente significativo (p-value = `r format(summary(modello_M9)$coefficients["tothrs", "Pr(>|t|)"], scientific = TRUE)`). Anche la variabile `black` è mantenuta in quanto significativa. L'Adjusted $R^2$ si attesta a `r round(summary(modello_M9)$adj.r.squared, 4)` (contro il `0.3156` del modello di baseline iniziale), ciò dimostra una maggiore capacità esplicativa.
+
+Verifichiamo i VIF del modello finale per controllare la multicollinearità.
+
+```{r modello9_vif}
+vif(modello_M9)
+```
+
+Con l'applicazione della centratura rispetto alla media campionaria delle variabili continue prima dell'elevamento a potenza, i VIF di tutte le variabili sono contenuti (tutti inferiori a 2.4). Questa trasformazione elimina del tutto la multicollinearità strutturale.
+
+Con la centratura, i coefficienti `sat_c` e `hsperc_c` ci indicano l'impatto reale sul voto universitario per uno studente le cui caratteristiche iniziali corrispondono esattamente alla media del campione analizzato.
+\newpage
+
+# Validazione e diagnostica del modello
+
+Sottoponiamo il modello finale `modello_M9` alle verifiche diagnostiche.
+
+## Normalità degli errori
+
+Verifichiamo graficamente la normalità dei residui tramite il Q-Q Plot.
+
+```{r normalita_qq}
+plot(modello_M9, which = 2)
+```
+
+Osservando il Q-Q plot notiamo che i punti sono allineati per la maggior parte alla diagonale di riferimento, tranne per gli estremi dove c'è una deviazione. Abbiamo quindi osservazioni con residui elevati. Analizziamo la presenza di dati influenti o outliers.
+
+### Dati influenti
+
+Ricerchiamo i punti di leverage per verificare la presenza di dati influenti che distorcono la stima. Utilizziamo come soglia di riferimento il valore critico $2(p+1)/n = 2(8+1)/4005 \approx 0.0045$.
+
+```{r leverage_plot}
+plot(modello_M9, 5)
+```
+
+Il grafico mostra la presenza di alcune osservazioni che superano la soglia critica di leverage, ma nessuna di esse ha un'influenza così forte da distorcere la stima complessiva dei parametri del modello (infatti nessun punto supera la soglia di allerta della distanza di Cook, convenzionalmente pari a 0,5).
+
+### Analisi degli Outliers
+
+Analizziamo i residui standardizzati esterni utilizzando la soglia di $\pm 2$.
+
+```{r outliers_plot}
+plot(scale(modello_M9$residuals), type = "h", xlab = "Numero osservazioni", 
+     ylab = "Residui Standardizzati", 
+     main = "Residui Standardizzati (Modello M9)")
+abline(h = 0, col = "red")
+abline(h = c(-2, 2), col = "green", lty = 2)
+```
+
+Identifichiamo gli indici dei residui che superano la soglia critica:
+
+```{r outliers_indices}
+outliers_indices <- which(abs(scale(modello_M9$residuals)) > 2)
+length(outliers_indices)
+```
+
+Il test rileva `r length(outliers_indices)` osservazioni esterne all'intervallo $\pm 2$. Decidiamo di non rimuoverle perché rappresentano circa il $4.6\%$ del campione, una quota coerente con la variabilità campionaria.
+
+Dato che non vi sono errori palesi rimasti (già ripuliti nella fase iniziale) e che l'analisi del leverage non mostra osservazioni in grado di distorcere le stime, ci baseremo sul modello 9 per l'analisi. La numerosità campionaria elevata ($n > 4000$) garantisce la robustezza dell'inferenza e limita l'impatto di singoli dati anomali. La distorsione dovuta a code più spesse o a eteroschedasticità verrà corretta tramite l'uso di errori standard robusti (HC3).
+
+\newpage
+
+## Multicollinearità
+
+Verifichiamo che non vi sia multicollinearità tra le variabili esplicative del modello finale. Come dimostrato prima, i VIF per le variabili non quadratiche (tothrs, female, athlete, black) sono tutti inferiori a 1.2, ciò conferma l'assenza di multicollinearità.
+
+## Linearità del modello
+
+Vediamo il grafico residuals vs fitted per controllare l'ipotesi di linearità.
+
+```{r linearita_plot}
+plot(modello_M9, which = 1)
+```
+
+Il grafico mostra una distribuzione casuale dei residui attorno allo zero. Eseguiamo il test RESET di Ramsey per confermare la corretta specificazione della forma funzionale.
+
+### Test RESET
+
+```{r reset_test}
+reset_res <- resettest(modello_M9, power = 2:3, type = "fitted", 
+                       data = dati_studenti)
+reset_res
+```
+
+Il p-value del test RESET è pari a `r round(reset_res$p.value, 4)` (p-value < 0.05). Di conseguenza, rifiutiamo l'ipotesi nulla di corretta specificazione lineare.
+
+Questo è un problema di **variabili omesse**. Nel nostro dataset mancano dati importanti che influenzano sicuramente il voto all'università, come il reddito della famiglia, l'istruzione dei genitori o la motivazione dello studente.
+
+\newpage
+
+## Verifica dell'omoschedasticità
+
+Eseguiamo il test di Breusch-Pagan per verificare l'assunzione di omoschedasticità.
+
+### Test di Breusch-Pagan
+
+```{r bp_test}
+bp_res <- bptest(modello_M9)
+bp_res$p.value
+```
+
+Il p-value è pari a `r format(bp_res$p.value, scientific = TRUE)`, inferiore a 0.05. Rifiutiamo l'ipotesi nulla, gli errori sono eteroschedastici.
+
+Per garantire la validità dell'inferenza in presenza di eteroschedasticità, utilizziamo la **correzione di White** per la stima della matrice di covarianza robusta utilizzando lo stimatore **HC3** (consigliato per campioni finiti).
+
+```{r white_correction}
+vv <- car::hccm(modello_M9, type = "hc3")
+coeftest(modello_M9, vcov = vv)
+```
+
+## Verifica di assenza di correlazione degli errori
+
+Eseguiamo il test di Durbin-Watson per verificare l'ipotesi di assenza di autocorrelazione del primo ordine nei residui.
+
+### Test di Durbin-Watson
+
+```{r dw_test}
+dw_res <- dwtest(modello_M9)
+dw_res
+```
+
+Il p-value è pari a `r round(dw_res$p.value, 4)`, che è inferiore a 0.05. Rifiutiamo l'ipotesi nulla di assenza di autocorrelazione a livello statistico. Il valore della statistica DW è pari a `r round(dw_res$statistic, 3)`, molto vicino 2, che ci indica perfetta indipendenza. 
+
+Il test viene presentato per pura verifica esplorativa sull’ordinamento del dataset. Infatti, questa correlazione rappresenta un effetto legato all'ordinamento delle osservazioni all'interno del file. In un contesto cross-section l’autocorrelazione temporale non trova riscontro. Quindi, è trascurabile.
+
+\newpage
+
+# Validazione del modello e bontà di accostamento
+
+Il modello finale `modello_M9` mostra un $R^2$ corretto pari a `r round(summary(modello_M9)$adj.r.squared, 4)`, indicando che le covariate incluse spiegano circa il `r round(summary(modello_M9)$adj.r.squared * 100, 2)`% della variabilità del GPA universitario.
+
+# Uso del modello
+
+## Intervalli di confidenza
+
+Calcoliamo gli intervalli di confidenza al 95% per la risposta media delle osservazioni pulite:
+
+```{r conf_intervals}
+IC_risposta_media_su_dati <- predict(
+  modello_M9, 
+  newdata = dati_studenti, 
+  interval = "confidence", 
+  level = 0.95
+)
+print(head(IC_risposta_media_su_dati, 12))
+```
+
+## Intervalli di previsione
+
+Calcoliamo gli intervalli di previsione al 95% per un singolo studente futuro:
+
+```{r pred_intervals}
+IP_precisione <- predict(
+  modello_M9, 
+  newdata = dati_studenti, 
+  interval = "prediction", 
+  level = 0.95
+)
+print(head(IP_precisione, 12))
+```
+
+Gli intervalli di previsione sono più ampi di quelli di confidenza perchè incorporano la variabilità stocastica dell'errore individuale.
+
+\newpage
+
+# Conclusione e interpretazione dei risultati
+
+Il modello finale offre una visione chiara dei fattori che determinano il successo accademico universitario degli studenti:
+
+*   **Competenze cognitive pregresse**: La variabile `sat` mostra una relazione non lineare. Centrando la variabile rispetto alla media campionaria ($\overline{SAT} \approx 1030$ punti), otteniamo un coefficiente lineare positivo e significativo pari a `r round(coef(modello_M9)["sat_c"], 6)` e un coefficiente quadratico di `r format(coef(modello_M9)["I(sat_c^2)"], scientific = TRUE)`. Questo indica che, valutato sul livello medio di SAT del campione, un incremento di 100 punti del SAT si associa a un aumento atteso del GPA di `r round(coef(modello_M9)["sat_c"] * 100, 3)` punti. Ci dice che per punteggi sopra la media l'impatto positivo del test d'ingresso cresce a tassi marginali crescenti. La performance scolastica delle superiori (centrata sulla media $\overline{HSPERC} \approx 19.2$) mostra un impatto lineare negativo pari a `r round(coef(modello_M9)["hsperc_c"], 4)` e un termine quadratico positivo di `r format(coef(modello_M9)["I(hsperc_c^2)"], scientific = TRUE)`. Sul valore medio campionario, un peggioramento di 10 punti percentuali in classifica (percentile più alto) si associa a una riduzione attesa di `r round(abs(coef(modello_M9)["hsperc_c"]) * 10, 3)` punti di GPA. Ci dice che l'effetto negativo sul GPA universitario si attenua per percentili superiori alla media (ovvero per performance scolastiche peggiori).
+*   **Impatto delle ore accumulate e limiti di causalità**: La variabile `tothrs` (ore totali frequentate) ha un impatto positivo e significativo sul GPA (`r format(coef(modello_M9)["tothrs"], scientific = TRUE)`). Questo ci dice che all'aumentare dell'esperienza e delle ore di lezione, la media dello studente tende a salire. Non possiamo interpretare questo coefficiente come un puro effetto di causa-effetto, infatti è molto probabile che ci sia un problema di causalità inversa cioè che gli studenti con voti più alti tendono a rimanere all'università e ad accumulare più ore, mentre chi è in difficoltà potrebbe rallentare o abbandonare gli studi. Dato che è una variabile che si misura *dopo* l'inizio dell'università, non sarebbe utilizzabile se volessimo fare previsioni al momento dell'immatricolazione. Il coefficiente indica un'associazione positiva, ma è in parte distorto se lo interpretiamo come puro effetto causale.
+*   **Gender Premium**: Le studentesse universitarie registrano una performance accademica significativamente superiore rispetto ai maschi (`r round(coef(modello_M9)["female"], 4)` punti di GPA in più) a parità di altre condizioni.
+*   **Sport e studio**: Lo status di atleta universitario mostra un impatto positivo e significativo (`r round(coef(modello_M9)["athlete"], 4)` punti in più), indicando che gli studenti-atleta riescono a mantenere una performance accademica superiore a parità di altre condizioni.
+*   **Variabile etnica**: Gli studenti afroamericani (`black`) presentano un coefficiente negativo significativo (`r round(coef(modello_M9)["black"], 4)`), che evidenzia la presenza di differenze nei risultati accademici che meriterebbero ulteriori approfondimenti con altre variabili di controllo come il reddito familiare o la scolarità dei genitori. Questa si collega alla distorsione da variabile omessa che troviamo nel test RESET.
